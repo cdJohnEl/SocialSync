@@ -1,0 +1,342 @@
+// SocialSync AI Database Schema
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Platform {
+  LINKEDIN
+  TWITTER
+  INSTAGRAM
+  TIKTOK
+  FACEBOOK
+}
+
+enum PostStatus {
+  DRAFT
+  SCHEDULED
+  POSTING
+  POSTED
+  FAILED
+  CANCELLED
+}
+
+enum JobStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+  RETRYING
+  CANCELLED
+}
+
+enum JobPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+enum AccountStatus {
+  ACTIVE
+  EXPIRED
+  REVOKED
+  RATE_LIMITED
+  ERROR
+}
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  emailVerified DateTime?
+  name          String?
+  image         String?
+  password      String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relations
+  socialAccounts    SocialAccount[]
+  posts             Post[]
+  brandVoiceProfile BrandVoiceProfile?
+  scheduledJobs     ScheduledJob[]
+  engagementRules   EngagementRule[]
+  analytics         Analytics[]
+
+  @@map("users")
+}
+
+model SocialAccount {
+  id           String        @id @default(cuid())
+  userId       String
+  platform     Platform
+  platformId   String        // External platform user ID
+  username     String        // Display username/handle
+  accessToken  String        @db.Text
+  refreshToken String?       @db.Text
+  tokenExpires DateTime?
+  status       AccountStatus @default(ACTIVE)
+  scopes       String[]      // API permissions granted
+  metadata     Json?         // Platform-specific data
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  // Relations
+  user        User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  posts       Post[]
+  rateLimits  RateLimit[]
+
+  @@unique([userId, platform, platformId])
+  @@index([userId])
+  @@index([platform])
+  @@index([status])
+  @@map("social_accounts")
+}
+
+model Post {
+  id              String      @id @default(cuid())
+  userId          String
+  accountId       String?
+  platform        Platform
+  status          PostStatus  @default(DRAFT)
+
+  // Content
+  originalIdea    String      @db.Text
+  transformedContent Json      // Platform-specific content
+  hashtags        String[]?
+  mediaUrls       String[]?
+  threadItems     Json?       // For Twitter threads, LinkedIn carousels
+
+  // Scheduling
+  scheduledFor    DateTime?
+  postedAt        DateTime?
+
+  // Engagement tracking
+  externalPostId  String?     // Platform's post ID
+  likes           Int         @default(0)
+  comments        Int         @default(0)
+  shares          Int         @default(0)
+  impressions     Int         @default(0)
+  clicks          Int         @default(0)
+
+  // Processing
+  jobId           String?
+  retryCount      Int         @default(0)
+  errorMessage    String?     @db.Text
+  metadata        Json?
+
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  // Relations
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  account       SocialAccount? @relation(fields: [accountId], references: [id])
+  job           ScheduledJob?  @relation(fields: [jobId], references: [id])
+  analytics     Analytics[]
+  engagementResponses EngagementResponse[]
+
+  @@index([userId])
+  @@index([accountId])
+  @@index([status])
+  @@index([scheduledFor])
+  @@index([platform])
+  @@map("posts")
+}
+
+model BrandVoiceProfile {
+  id              String    @id @default(cuid())
+  userId          String    @unique
+  name            String
+  description     String?   @db.Text
+
+  // Tone & Style
+  tone            String[]  // e.g., ["professional", "friendly", "humorous"]
+  writingStyle    String    // e.g., "formal", "casual", "technical"
+  vocabulary      String[]  // Preferred words/phrases
+  avoidWords      String[]  // Words/phrases to avoid
+
+  // Content Preferences
+  postLength      Json      // Platform-specific length preferences
+  emojiUsage      String    // "none", "minimal", "moderate", "heavy"
+  hashtagStrategy String    // "none", "minimal", "moderate", "heavy"
+  ctaStyle        String?   // Call-to-action preferences
+
+  // AI Training
+  samplePosts     Json?     // Example posts for fine-tuning
+  customPrompt    String?   @db.Text
+
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  // Relations
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("brand_voice_profiles")
+}
+
+model ScheduledJob {
+  id              String      @id @default(cuid())
+  userId          String
+  postId          String?     // Optional: directly linked to a post
+  type            String      // "post", "retry", "batch", "engagement"
+  status          JobStatus   @default(PENDING)
+  priority        JobPriority @default(NORMAL)
+
+  // Scheduling
+  scheduledFor    DateTime
+  startedAt       DateTime?
+  completedAt     DateTime?
+
+  // Processing
+  payload         Json        // Job-specific data
+  result          Json?       // Job execution result
+  error           String?     @db.Text
+  attempts        Int         @default(0)
+  maxAttempts     Int         @default(3)
+  backoff         Json?       // Retry backoff configuration
+
+  // Dependencies
+  dependsOn       String[]    // Job IDs to complete first
+  dependentJobs   String[]    // Jobs waiting for this one
+
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  // Relations
+  user  User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post  Post?  @relation(fields: [postId], references: [id])
+
+  @@index([userId])
+  @@index([status])
+  @@index([scheduledFor])
+  @@index([type])
+  @@index([priority])
+  @@map("scheduled_jobs")
+}
+
+model RateLimit {
+  id              String    @id @default(cuid())
+  accountId       String
+  platform        Platform
+
+  // Current state
+  remaining       Int
+  resetAt         DateTime
+  window          String    // "15min", "1hour", "1day"
+
+  // Statistics
+  totalRequests   Int       @default(0)
+  totalErrors     Int       @default(0)
+  lastErrorAt     DateTime?
+  lastError       String?   @db.Text
+
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  // Relations
+  account SocialAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([accountId, platform, window])
+  @@index([accountId])
+  @@index([resetAt])
+  @@map("rate_limits")
+}
+
+model EngagementRule {
+  id              String    @id @default(cuid())
+  userId          String
+  name            String
+  isEnabled       Boolean   @default(true)
+
+  // Trigger conditions
+  platforms       Platform[]
+  keywords        String[]  // Keywords to match in comments
+  sentiment       String?   // "positive", "negative", "neutral", "all"
+  minFollowers    Int?      // Minimum follower count to engage
+  autoReply       Boolean   @default(false)
+
+  // Response template
+  responseTemplate String   @db.Text
+  aiGenerated     Boolean   @default(false)
+
+  // Scheduling
+  responseDelay   Int?      // Minutes to wait before responding
+
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  // Relations
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([isEnabled])
+  @@map("engagement_rules")
+}
+
+model EngagementResponse {
+  id              String    @id @default(cuid())
+  postId          String
+  platform        Platform
+  platformCommentId String
+  commentAuthor   String
+  commentText     String    @db.Text
+
+  // Response
+  responseText    String    @db.Text
+  status          String    // "drafted", "posted", "approved", "rejected"
+  postedAt        DateTime?
+
+  // AI metadata
+  confidence      Float?
+  matchedRule     String?
+
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  // Relations
+  post Post @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@index([postId])
+  @@index([status])
+  @@map("engagement_responses")
+}
+
+model Analytics {
+  id              String    @id @default(cuid())
+  userId          String
+  postId          String?
+  platform        Platform?
+  date            DateTime  @db.Date
+
+  // Metrics
+  posts           Int       @default(0)
+  totalLikes      Int       @default(0)
+  totalComments   Int       @default(0)
+  totalShares     Int       @default(0)
+  totalImpressions Int      @default(0)
+  totalClicks     Int       @default(0)
+
+  // Engagement rates
+  engagementRate  Float?
+  clickThroughRate Float?
+
+  // Growth
+  followersGained Int       @default(0)
+  followersLost   Int       @default(0)
+
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  // Relations
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post Post? @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, postId, platform, date])
+  @@index([userId])
+  @@index([date])
+  @@map("analytics")
+}
